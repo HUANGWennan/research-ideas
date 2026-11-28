@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
 """
 TYPES = ("理论观点","理论批判","数学模型","数学证明","研究假说","实证构思","方法论","未解决问题","论文选题","搁置思路","AI 建议")
 AUTHORS = ("用户明确提出","用户明确接受","AI 建议","外部文献观点","用户与 AI 共同发展","来源尚不明确")
-STATUSES = ("初步灵感","待研究","建模中","推导中","待验证","已验证","论文构思","已纳入论文","暂时搁置","已否定")
+STATUSES = ("初步灵感","待研究","建模中","推导中","待验证","已解决","已验证","论文构思","已纳入论文","暂时搁置","已否定")
+RESOLVED_STATUSES = ("已解决","已验证","已纳入论文")
+CLOSED_STATUSES = (*RESOLVED_STATUSES,"已否定")
 VERIFICATIONS = ("尚未验证","初步推导","数学证明完成","数值验证完成","实证验证完成","存在反例","存在争议")
 NOVELTY = ("尚未检索","已发现类似研究","可能存在新贡献","已完成阶段性文献核验")
 RELATIONS = ("理论关联","数学关联","推导关系","扩展关系","支持关系","冲突关系","共同研究假设","潜在结合方向")
@@ -69,6 +71,10 @@ LONG_FIELDS = ("assumptions","variable_definitions","mathematical_formulas","der
 LIST_FIELDS = ("research_topics","keywords","source_refs","source_excerpts","related_ideas","contradictory_ideas")
 CHOICES = {"idea_type": TYPES, "author_type": AUTHORS, "research_status": STATUSES,
            "verification_status": VERIFICATIONS, "novelty_status": NOVELTY}
+
+def is_open_question(idea):
+    return (idea.get("idea_type") == "未解决问题"
+            and idea.get("research_status") not in (*CLOSED_STATUSES,"初步灵感","暂时搁置"))
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -202,6 +208,16 @@ def search(db, query, feed="", kind="", author="", start="", end="", mode="hybri
     query = query.strip()[:300]
     limit = max(1,min(int(limit),100))
     checks, params = ["s.state='indexed'"], []
+    if feed=="zotero":
+        checks.append("s.feed IN ('zotero','zotero-ocr')")
+        feed=""
+    elif feed=="ai":
+        checks.append("(s.feed='ai' OR (s.feed='curated' AND s.kind='chat_excerpt'))")
+        feed=""
+    elif feed=="curated":
+        checks.append("s.kind<>'chat_excerpt'")
+    elif feed=="feishu-live":
+        feed="feishu"
     for val,expr in ((feed,"s.feed=?"),(kind,"s.kind=?"),(author,"s.author LIKE ?"),
                      (start,"substr(s.modified,1,10)>=?"),(end,"substr(s.modified,1,10)<=?")):
         if val:

@@ -7,6 +7,12 @@
 
 在本机整理研究假设、推导、未解决问题和阅读笔记。每条思想可以保留来源段落、归属、验证状态和修订历史。Web 界面包含中文全文检索、LaTeX 公式检索、思想列表、关系图和时间线。语义检索可选用本机 Ollama 和 BGE-M3。
 
+## 专题综述与 MCP
+
+先索引自己的资料，再运行 `python3 -B maintenance.py review`，随后打开网页的「专题综述」。生成正文需安装 Ollama，并拉取 `answers.py` 中配置的模型。可通过 `RESEARCH_IDEAS_TOPIC_RULES` 指向一个 JSON 文件，自定义主题名称和对应的正则表达式。网页公式在本机渲染。
+
+运行 `python3 -B cloud_mcp.py --read-only` 可接入支持 stdio 的 MCP 客户端，提供检索、来源定位和专题综述读取。省略 `--read-only` 可同时收录用户原话。远端客户端需要自行配置带鉴权的传输。下载后从空库开始，导入你自己的资料。
+
 ## 启动
 
 需要 Python 3.9+ 和支持 FTS5 trigram 分词的 SQLite。本机后台同步和 PDF/OCR 增强适用于 macOS。
@@ -35,6 +41,12 @@ python3 -B web.py
 
 A local workspace for research hypotheses, derivations, open questions, and reading notes. Ideas retain source excerpts, attribution, verification status, and revision history. The web interface offers Chinese full-text search, LaTeX formula search, a list, a relationship graph, and a timeline. Semantic search can use local Ollama with BGE-M3.
 
+### Topic reviews and MCP
+
+Index your own material, run `python3 -B maintenance.py review`, then open the Topic Reviews page. Generating review text requires Ollama and the model configured in `answers.py`. Set `RESEARCH_IDEAS_TOPIC_RULES` to an optional JSON file mapping topic names to regular expressions. Formulas are rendered locally.
+
+Use `python3 -B cloud_mcp.py --read-only` in an MCP client that supports stdio to search, read sources, and browse topic reviews. Omit `--read-only` to enable capture of user excerpts. A remote client needs a separately configured authenticated transport. The application starts with an empty database.
+
 ### Run locally
 
 Requires Python 3.9+ and SQLite with the FTS5 trigram tokenizer. Background sync and the optional PDF/OCR helpers are designed for macOS.
@@ -53,5 +65,3 @@ Open [http://127.0.0.1:8767](http://127.0.0.1:8767). Put selected material in th
 - **Feishu:** Put manual exports in the state directory's `imports/feishu/`, or use your own authorized CLI via `RESEARCH_IDEAS_FEISHU_CLI`, `RESEARCH_IDEAS_FEISHU_PROFILE`, and `RESEARCH_IDEAS_FEISHU_HOST`.
 - **Academic chats:** Place selected exports in `imports/chatgpt/` under the state directory, or provide JSON on stdin to `capture_chat.py` with at least `title` and `quote`. Import only what you intend to keep.
 - **Backups:** `python3 -B maintenance.py backup` creates and validates a SQLite copy. Pass your own sync location via `RESEARCH_IDEAS_PORTABLE` for portable snapshots and backup history.
-
-The repository contains application source and starts with an empty database. Keep imported material, databases, and backups separate from source control. Run the tools only on devices and materials you are authorized to use.

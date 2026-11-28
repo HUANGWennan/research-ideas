@@ -19,15 +19,22 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from db import (APP, AUTHORS, CHOICES, LIST_FIELDS, LONG_FIELDS, RELATIONS, STATE,
-                STATUSES, TYPES, MODEL, connect, idea_get, idea_save, search)
+                STATUSES, TYPES, MODEL, connect, get_setting, idea_get, idea_save, is_open_question, search)
 
 PORT = int(os.environ.get("RESEARCH_IDEAS_PORT", "8767"))
 HOST = "127.0.0.1"
 TOKEN = secrets.token_urlsafe(32)
-NAV = (("/", "概览"), ("/search", "检索"), ("/ask", "问答"), ("/ideas", "研究思想"), ("/graph", "关系图"),
-       ("/timeline", "演化记录"), ("/topics", "论文选题"), ("/sources", "数据源"), ("/reports", "研究报告"))
-FEEDS = {"idea":"思想目录","research":"桌面研究项目","course":"课程资料","zotero":"Zotero","zotero-ocr":"Zotero 图像 OCR","feishu-live":"飞书实时同步","vectors":"语义索引",
+NAV = (("/", "概览"), ("/search", "检索与问答"), ("/reviews", "专题综述"),
+       ("/ideas", "研究工作台"), ("/sources", "资料管理"))
+WORKSPACE_TABS = {
+    "/search": (("/search", "检索"), ("/ask", "问答")),
+    "/ideas": (("/ideas", "研究思想"), ("/topics", "论文选题"), ("/graph", "关系图"), ("/timeline", "演化记录")),
+    "/sources": (("/sources", "数据源"), ("/reports", "研究报告")),
+}
+SECTION_FOR = {href: home for home, tabs in WORKSPACE_TABS.items() for href, _ in tabs}
+FEEDS = {"idea":"思想目录","research":"研究项目","course":"课程资料","zotero":"Zotero","zotero-ocr":"Zotero 图像 OCR","feishu-live":"飞书实时同步","vectors":"语义索引",
          "feishu":"飞书","ai":"AI 学术记录","curated":"已核对摘录"}
+SEARCH_FEEDS = [(feed,label) for feed,label in FEEDS.items() if feed not in ("zotero-ocr","feishu-live","vectors","curated")]
 SYNC_FEEDS = set(FEEDS) - {"curated"}
 FIELDS = {
     "title":"标题","summary":"摘要","full_content":"完整内容","first_proposed_at":"首次提出日期","confidence":"可信程度",
@@ -37,13 +44,13 @@ FIELDS = {
     "novelty_log":"文献核验记录","research_topics":"研究主题","keywords":"关键词","source_refs":"来源定位",
     "source_excerpts":"来源原话","related_ideas":"相关思想","contradictory_ideas":"冲突思想",
 }
-SYMBOLS = {"alpha":"α","beta":"β","gamma":"γ","delta":"δ","epsilon":"ε","varepsilon":"ε","eta":"η","theta":"θ",
-           "lambda":"λ","mu":"μ","nu":"ν","rho":"ρ","sigma":"σ","tau":"τ","phi":"φ","varphi":"φ","chi":"χ","psi":"ψ",
-           "omega":"ω","Gamma":"Γ","Delta":"Δ","Theta":"Θ","Lambda":"Λ","Sigma":"Σ","Phi":"Φ","Omega":"Ω",
-           "pi":"π","ell":"ℓ","infty":"∞","vert":"|","lvert":"|","rvert":"|","cdot":"·","times":"×","pm":"±",
-           "le":"≤","leq":"≤","ge":"≥","geq":"≥","neq":"≠","approx":"≈","equiv":"≡","subset":"⊂",
-           "in":"∈","mapsto":"↦","rightarrow":"→","to":"→","partial":"∂","nabla":"∇","int":"∫","sum":"∑","prod":"∏"}
-MATH_PATTERN = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<![\w$])\$([^$\n]+)\$",re.S)
+ASSETS = {
+    "/web.css": "text/css; charset=utf-8",
+    "/web.js": "text/javascript; charset=utf-8",
+    "/render-text.js": "text/javascript; charset=utf-8",
+    "/markdown-it-15.0.3.min.js": "text/javascript; charset=utf-8",
+    "/katex-0.19.1.min.js": "text/javascript; charset=utf-8",
+}
 SYNC_LOCK = threading.Lock()
 ACTIVE_SYNC = None
 LOG = logging.getLogger("research-ideas")
@@ -60,113 +67,30 @@ def stamp(value):
     except (ValueError,TypeError):
         return value or "—"
 
-class MathML:
-    """Render the common LaTeX operators emitted by the document adapter."""
-    def __init__(self, expression):
-        self.tokens = re.findall(r"\\[A-Za-z]+|\\.|[^\s]", expression)
-        self.index = 0
-
-    def peek(self):
-        return self.tokens[self.index] if self.index < len(self.tokens) else ""
-
-    def pop(self):
-        token = self.peek()
-        if token:
-            self.index += 1
-        return token
-
-    def group(self, grouped=False):
-        parts=[]
-        while self.peek() and self.peek()!="}":
-            base=self.atom()
-            scripts={}
-            while self.peek() in ("_","^"):
-                op=self.pop()
-                scripts[op]=self.atom()
-            if len(scripts)==2:
-                base=f"<msubsup>{base}{scripts['_']}{scripts['^']}</msubsup>"
-            elif scripts:
-                op,value=next(iter(scripts.items()))
-                tag="msub" if op=="_" else "msup"
-                base=f"<{tag}>{base}{value}</{tag}>"
-            parts.append(base)
-        if grouped and self.pop()!="}":
-            raise ValueError("missing delimiter")
-        return "<mrow>"+"".join(parts)+"</mrow>"
-
-    def atom(self):
-        token=self.pop()
-        if token=="{":
-            return self.group(True)
-        if token==r"\frac":
-            return "<mfrac>"+self.atom()+self.atom()+"</mfrac>"
-        if token==r"\sqrt":
-            return "<msqrt>"+self.atom()+"</msqrt>"
-        variants={r"\mathbf":"bold",r"\boldsymbol":"bold",r"\mathrm":"normal",r"\mathit":"italic",r"\mathbb":"double-struck"}
-        if token in variants:
-            return f'<mstyle mathvariant="{variants[token]}">{self.atom()}</mstyle>'
-        if token==r"\operatorname" or token==r"\text":
-            if self.pop()!="{":
-                raise ValueError("invalid text")
-            text=[]
-            while self.peek() and self.peek()!="}":
-                text.append(self.pop())
-            if self.pop()!="}":
-                raise ValueError("invalid text")
-            return f"<mtext>{esc(''.join(text))}</mtext>"
-        if token in (r"\left",r"\right"):
-            return self.atom()
-        if token in (r"\,",r"\;",r"\quad",r"\qquad",r"\!"):
-            return '<mspace width="0.25em"/>'
-        if token.startswith("\\"):
-            if token[1:] in SYMBOLS:
-                token=SYMBOLS[token[1:]]
-            elif token in (r"\{",r"\}",r"\|",r"\_",r"\%"):
-                token=token[1:]
-            elif token in (r"\ln",r"\log",r"\lim",r"\sup",r"\inf",r"\max",r"\min",r"\sin",r"\cos",r"\exp"):
-                return f"<mi>{esc(token[1:])}</mi>"
-            else:
-                raise ValueError("unsupported notation")
-        if not token:
-            raise ValueError("incomplete notation")
-        tag="mn" if token.isnumeric() else "mi" if token.isalpha() else "mo"
-        return f"<{tag}>{esc(token)}</{tag}>"
-
-def math_html(expression):
-    if len(expression)>800:
-        return f"<code>{esc(expression)}</code>"
-    try:
-        if not expression.strip():
-            raise ValueError("empty notation")
-        boxes=MathML(expression)
-        inner=boxes.group()
-        if boxes.peek():
-            raise ValueError("incomplete notation")
-        return f'<math xmlns="http://www.w3.org/1998/Math/MathML" aria-label="{esc(expression)}">{inner}</math>'
-    except (ValueError,RecursionError):
-        return f'<code title="LaTeX 原式">{esc(expression)}</code>'
-
 def rich(value):
-    text=str(value or "")
-    parts=[]
-    start=0
-    for match in MATH_PATTERN.finditer(text):
-        parts.extend((esc(text[start:match.start()]),math_html(next(x for x in match.groups() if x))))
-        start=match.end()
-    parts.append(esc(text[start:]))
-    return "".join(parts)
+    return f'<span data-markdown-inline>{esc(value)}</span>'
+
 
 def layout(path, title, main, action=""):
+    group=SECTION_FOR.get(path,path)
     nav="".join(
-        f'<a href="{href}" class="{"active" if path==href else ""}" '
-        f'{"aria-current=page" if path==href else ""}>{label}</a>' for href,label in NAV)
+        f'<a href="{href}" class="{"active" if group==href else ""}"'
+        f'{" aria-current=page" if path==href else " aria-current=location" if group==href else ""}>{label}</a>'
+        for href,label in NAV)
+    tabs=WORKSPACE_TABS.get(group,())
+    subnav=('<nav aria-label="栏目导航" class="tabs workspace-tabs">'+"".join(
+        f'<a href="{href}" class="{"active" if path==href else ""}"'
+        f'{" aria-current=page" if path==href else ""}>{label}</a>' for href,label in tabs)+'</nav>') if tabs else ""
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>{esc(title)} · Research Ideas</title><link rel="stylesheet" href="/web.css">
+    <script src="/markdown-it-15.0.3.min.js" defer></script>
+    <script src="/katex-0.19.1.min.js" defer></script>
+    <script src="/render-text.js" defer></script>
     <script src="/web.js" defer></script></head><body><header class="sitebar">
     <a class="brand" href="/"><span aria-hidden="true">R<span>I</span></span>Research Ideas</a>
     <nav aria-label="主导航">{nav}</nav></header><main><div class="heading">
-    <h1>{esc(title)}</h1>{action}</div>{main}</main></body></html>"""
+    <h1>{esc(title)}</h1>{action}</div>{subnav}{main}</main></body></html>"""
 
 def form_guard():
     return f'<input type="hidden" name="csrf" value="{TOKEN}">'
@@ -197,7 +121,7 @@ def chip(label):
     return f'<span class="chip">{esc(label)}</span>'
 
 def prose(value):
-    return f'<div class="prose">{rich(value)}</div>'
+    return f'<div class="prose" data-markdown>{esc(value)}</div>'
 
 def empty(message, href=None, label=None):
     link=f' <a href="{esc(href)}">{esc(label)}</a>' if href else ""
@@ -260,11 +184,48 @@ def status_table(db):
     return ('<div class="table-wrap"><table><thead><tr><th>来源</th><th>接入状态</th><th>已发现</th><th>已索引</th>'
             '<th>失败</th><th>最近同步</th><th>覆盖说明</th></tr></thead><tbody>'+"".join(rows)+'</tbody></table></div>')
 
+def baseline_progress(db):
+    cutoff=get_setting(db,"topic_review_baseline_at")
+    if not cutoff:
+        return ""
+    frozen, readable=db.execute("""SELECT count(*),coalesce(sum(text_quality='substantive'),0)
+                                       FROM topic_baseline_sources""").fetchone()
+    total, citations=db.execute("""WITH used AS (
+          SELECT DISTINCT p.source,p.passage
+          FROM topic_authored_reviews r,json_each(r.sections) j,json_each(j.value,'$.passages') x
+          JOIN topic_baseline_passages p ON p.passage=x.value
+        ) SELECT count(DISTINCT source),count(*) FROM used""").fetchone()
+    count=db.execute("SELECT count(*) FROM topic_authored_reviews").fetchone()[0]
+    recent=db.execute("""SELECT slug,title,updated FROM topic_authored_reviews
+                        ORDER BY updated DESC,slug LIMIT 5""").fetchall()
+    context=(f'<p class="muted">存量截点 {esc(stamp(cutoff))} · 有可读正文 {readable:,} / {frozen:,} 条索引记录。</p>'
+             f'<p><strong>已发布 {count:,} 篇</strong> · 累计引用 {total:,} 条来源记录、{citations:,} 个段落</p>')
+    try:
+        date=datetime.fromisoformat(cutoff[:10]).strftime("%Y%m%d")
+        progress=(STATE/"reports"/("baseline-"+date)/"progress.json")
+        with progress.open(encoding="utf-8") as file:
+            report=json.load(file)
+        if sum(row["frozen"] for row in report.values())==frozen:
+            read=sum(row["read_records"] for row in report.values())
+            paragraphs=sum(row["read_passages"] for row in report.values())
+            if 0 <= read <= readable and paragraphs >= read:
+                context+=(f'<p class="muted">人工阅读台账：已核读 {read:,} 条记录的 {paragraphs:,} 个段落'
+                          '（含选读，不等于全文或已写入综述）。</p>')
+    except (OSError,KeyError,ValueError,TypeError,AttributeError):
+        pass
+    listing="".join(f'<li><a href="{url("/reviews",review=r["slug"])}">{esc(r["title"])}</a>'
+                    f'<time>{esc(stamp(r["updated"]))}</time></li>' for r in recent)
+    return ('<section class="overview-reviews" aria-labelledby="recent-reviews">'
+            '<div class="section-heading"><h2 id="recent-reviews">最近更新的综述</h2>'
+            '<a href="/reviews">全部专题综述</a></div>'+context
+            +(f'<ul class="recent-review-list">{listing}</ul>' if listing else empty("尚无已发布的存量综述。"))
+            +'</section>')
+
 def dashboard(db):
     ideas=read_ideas(db)
     by_type=Counter(x.get("idea_type") for x in ideas)
     stats=[("研究思想",len(ideas),"/ideas"),("数学模型",by_type["数学模型"],url("/ideas",idea_type="数学模型")),
-           ("待解决问题",sum(x.get("idea_type")=="未解决问题" and x.get("research_status") not in ("已验证","已否定") for x in ideas),url("/ideas",idea_type="未解决问题")),
+           ("待解决问题",sum(map(is_open_question,ideas)),url("/ideas",open_questions="1")),
            ("研究假说",by_type["研究假说"],url("/ideas",idea_type="研究假说"))]
     tiles="".join(f'<a class="metric" href="{link}"><span>{label}</span><strong>{value:,}</strong></a>' for label,value,link in stats)
     passages=db.execute("SELECT count(*) FROM passages").fetchone()[0]
@@ -275,10 +236,9 @@ def dashboard(db):
     topics=Counter(topic for x in ideas for topic in x.get("research_topics",[]) if x.get("research_status") not in ("已否定","暂时搁置"))
     topic_links=" ".join(f'<a class="chip" href="{url("/ideas",topic=k)}">{esc(k)} · {n}</a>' for k,n in topics.most_common(12))
     return ('<section class="dashboard-search">'+search_controls({},False)+f'<p class="muted">{coverage}</p></section>'
-            f'<div class="metrics">{tiles}</div><section><h2>研究方向</h2>{topic_links or empty("添加研究主题后可从这里查看相关思想。")}</section>'
-            '<div class="columns"><section><h2>最近新增</h2>'+("".join(map(idea_card,new)) or empty("尚无研究思想。","/idea/new","添加思想"))
-            +'</section><section><h2>最近修改</h2>'+(mod or empty("尚无已修改的思想。"))+'</section></div>'
-            '<section><h2>数据源</h2>'+status_table(db)+'</section>')
+            +baseline_progress(db)+f'<div class="metrics">{tiles}</div><section><h2>思想条目的研究方向</h2>{topic_links or empty("添加研究主题后可从这里查看相关思想。")}</section>'
+            '<div class="columns"><section><h2>最近新增的思想</h2>'+("".join(map(idea_card,new)) or empty("尚无研究思想。","/idea/new","添加思想"))
+            +'</section><section><h2>最近修改的思想</h2>'+(mod or empty("尚无已修改的思想。"))+'</section></div>')
 
 def result_card(row):
     sid=row["source_id"]
@@ -288,6 +248,14 @@ def result_card(row):
             f'<p class="muted">{esc(citation)}</p>{prose(row["text"])}'
             f'<div class="actions"><a href="{url("/source",id=sid,p=row["passage_id"])}">定位出处</a>'
             +open_action(sid,row["locator"],row.get("passage_id"),row["anchor"])+'</div></article>')
+
+def search_source_menu(db, feed):
+    options=SEARCH_FEEDS
+    if db.execute("SELECT 1 FROM sources WHERE feed='curated' AND kind<>'chat_excerpt' AND state='indexed' LIMIT 1").fetchone():
+        options=[*options,("curated",FEEDS["curated"])]
+    elif feed=="curated":
+        feed="ai"
+    return options,{"zotero-ocr":"zotero","feishu-live":"feishu"}.get(feed,feed)
 
 def render_search(db, args):
     query=args.get("q","").strip()[:300]
@@ -308,7 +276,9 @@ def render_search(db, args):
     facets=("feed","kind","author","tag","start","end")
     html+='<details class="filterbox"'+(" open" if any(args.get(k) for k in facets) or mode!="hybrid" else "")+'><summary>筛选条件</summary><div class="filters">'
     html+=choose("mode","检索方式",(("hybrid","混合"),("keyword","关键词"),("semantic","语义"),("formula","公式")),mode)
-    html+=choose("feed","来源",FEEDS.items(),args.get("feed"),"全部来源")
+    feed=args.get("feed","")
+    options,selected=search_source_menu(db,feed)
+    html+=choose("feed","来源",options,selected,"全部来源")
     html+=choose("kind","文档类型",kind_opts,args.get("kind"),"全部类型")
     html+=field("author","作者",args.get("author",""))
     html+=field("tag","标签或分类",args.get("tag",""))
@@ -316,7 +286,7 @@ def render_search(db, args):
     html+='</div><button class="quiet" type="submit">应用筛选</button></details></form>'
     if not query and not any(args.get(k) for k in facets):
         return html
-    rows,note=search(db,query,feed=args.get("feed",""),kind=args.get("kind",""),author=args.get("author",""),
+    rows,note=search(db,query,feed=selected if feed=="curated" else feed,kind=args.get("kind",""),author=args.get("author",""),
                      start=args.get("start",""),end=args.get("end",""),mode=mode,tag=args.get("tag",""))
     if note:
         html+=f'<p class="notice">{esc(note)}</p>'
@@ -329,14 +299,15 @@ def answer_page(db,args):
     from answers import answer
     question=args.get("q","")[:280]
     feed=args.get("feed","")
+    options,selected=search_source_menu(db,feed)
     form=('<form method="get" action="/ask" class="filters">'
           +field("q","问题",question,placeholder="例如：我的资料如何讨论一般利润率？",required=True)
-          +choose("feed","来源",FEEDS.items(),feed,"全部来源")
+          +choose("feed","来源",options,selected,"全部来源")
           +'<button class="primary" type="submit">生成回答</button></form>'
           '<p class="muted">回答在本机生成。引用编号对应下方原文，生成可能需要片刻。</p>')
     if not question:
         return form
-    generated,rows,note=answer(db,question,feed)
+    generated,rows,note=answer(db,question,selected if feed=="curated" else feed)
     if note:
         form+=f'<p class="muted">{esc(note)}</p>'
     if generated:
@@ -400,10 +371,19 @@ def source_page(db, args):
 def ideas_page(db, args):
     ideas=read_ideas(db)
     query=args.get("q","")
+    open_only=args.get("open_questions")=="1"
+    if open_only:
+        ideas=list(filter(is_open_question,ideas))
     matches=list(idea_matches(ideas,query,args.get("idea_type",""),args.get("topic",""),args.get("research_status",""),args.get("author_type","")))
     form=('<form class="searchform" action="/ideas" method="get"><div class="searchline">'
           f'<input aria-label="搜索思想" name="q" value="{esc(query)}" placeholder="搜索标题、正文和标签">'
-          '<button type="submit">检索</button></div><div class="filters">'+list_filters(args,ideas)+'</div></form>')
+          '<button type="submit">检索</button></div>'
+          +(hidden("open_questions","1") if open_only else "")
+          +'<div class="filters">'+list_filters(args,ideas)+'</div></form>')
+    if open_only:
+        form+='<p>待解决问题 · <a href="/ideas">查看全部思想</a></p>'
+    else:
+        form+='<p><a href="/reviews">按主题查看材料综述</a></p>'
     return form+f'<p class="muted result-count">{len(matches)} 条思想</p>'+("".join(map(idea_card,matches[:150])) or empty("没有匹配的思想。"))
 
 def source_ref_html(db, ref):
@@ -418,7 +398,8 @@ def source_ref_html(db, ref):
     if sid:
         row=db.execute("SELECT id,title FROM sources WHERE id=? OR locator=? LIMIT 1",(sid,sid)).fetchone()
         if row:
-            return f'<a href="{url("/source",id=row["id"],p=passage)}">{esc(row["title"])}</a>'
+            name=ref.get("label") if isinstance(ref,dict) else ""
+            return f'<a href="{url("/source",id=row["id"],p=passage)}">{esc(name or row["title"])}</a>'
     split=urlsplit(str(target))
     if split.scheme in ("https","zotero"):
         return f'<a rel="noreferrer" href="{esc(target)}">{esc(label)}</a>'
@@ -439,8 +420,7 @@ def idea_body(db, value):
         if value.get(k):
             content=value[k]
             if k=="mathematical_formulas":
-                lines=content.splitlines()
-                markup="".join(f'<div class="formula">{rich(line) if MATH_PATTERN.search(line) else math_html(line)}</div>' for line in lines if line.strip())
+                markup=f'<div class="formulas" data-formulas>{esc(content)}</div>'
             else:
                 markup=prose(content)
             text.append(f'<section><h2>{FIELDS[k]}</h2>{markup}</section>')
@@ -605,14 +585,154 @@ def topics_page(db):
         return empty("已有选题会在这里显示。","/ideas","查看研究思想")
     return "".join(idea_card(x) for x in ideas)
 
+def review_sections(db, stored, baseline=False):
+    if not stored:
+        return empty("仍在整理此范围的材料。")
+    sections=[]
+    for item in json.loads(stored):
+        paragraphs="".join(
+            f'<h4>{label}</h4>{prose(item[key])}' for key,label in (
+                ("background","背景"),("findings","结论与依据"),("limits","限制或未解问题"),
+                ("next_step","AI 建议的下一步")) if item[key]
+        )
+        references=[]
+        for pid in item["passages"]:
+            row=db.execute("""SELECT s.id,s.title,s.feed,p.anchor
+                FROM passages p JOIN sources s ON s.id=p.source WHERE p.id=?""",(pid,)).fetchone()
+            if row:
+                label=f'{FEEDS.get(row["feed"],row["feed"])} · {row["title"]} · {row["anchor"]}'
+                references.append(f'<li><a href="{url("/source",id=row["id"],p=pid)}">{esc(label)}</a></li>')
+            elif baseline:
+                frozen=db.execute("""SELECT b.title,p.anchor,p.excerpt
+                    FROM topic_baseline_passages p JOIN topic_baseline_sources b ON b.source=p.source
+                    WHERE p.passage=?""",(pid,)).fetchone()
+                if frozen:
+                    label=f'{frozen["title"]} · {frozen["anchor"]}（存量归档）'
+                    references.append(f'<li><details><summary>{esc(label)}</summary>{prose(frozen["excerpt"])}</details></li>')
+        sources='<details><summary>查看依据</summary><ul>'+"".join(references)+'</ul></details>' if references else ""
+        sections.append(f'<article class="item"><h3>{esc(item["heading"] or "材料要点")}</h3>{paragraphs}{sources}</article>')
+    return "".join(sections)
+
+def review_page(db,args):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_review_jobs'").fetchone():
+        return empty("首次材料整理正在初始化。")
+    theme=args.get("theme","")
+    cutoff=get_setting(db,"topic_review_baseline_at")
+    authored=args.get("review","")
+    if cutoff and authored:
+        item=db.execute("SELECT title,sections,updated FROM topic_authored_reviews WHERE slug=?",(authored,)).fetchone()
+        if item is None:
+            raise KeyError("找不到该存量综述")
+        return (f'<p><a href="/reviews">全部综述</a></p><h2>{esc(item["title"])}</h2>'
+                f'<p class="muted">ChatGPT 存量综述 · 更新于 {esc(stamp(item["updated"]))}</p>'
+                +review_sections(db,item["sections"],baseline=True))
+    if not theme:
+        baseline=""
+        if cutoff:
+            inventory=db.execute("SELECT count(*),sum(text_quality='substantive') FROM topic_baseline_sources").fetchone()
+            authored_rows=db.execute("SELECT slug,title FROM topic_authored_reviews ORDER BY updated,slug")
+            links="".join(f'<li><a href="{url("/reviews",review=row["slug"])}">{esc(row["title"])}</a></li>' for row in authored_rows)
+            baseline=(f'<section><h2>存量综述 · ChatGPT</h2><p>资料截点 {esc(stamp(cutoff))}。共 {inventory[0]:,} 条存量记录，'
+                      f'其中 {inventory[1] or 0:,} 条有可读正文。按已刊出的专题查看，存量整理仍在进行。</p>'
+                      +("<ul>"+links+"</ul>" if links else "")+'</section><h2>增量综述 · 本地模型</h2>')
+        groups=db.execute("""SELECT j.value AS topic, COUNT(*) AS sources,
+                    SUM(ts.text_quality='substantive') AS substantive
+                FROM topic_sources ts JOIN json_each(ts.topics) j GROUP BY j.value
+                ORDER BY (j.value LIKE '待归主题%'),sources DESC,j.value""").fetchall()
+        progress={row["topic"]:row for row in db.execute("""SELECT topic,count(*) AS total,
+                    count(output) AS done, max(node='' AND output IS NOT NULL) AS reviewed,
+                    max(node='preview' AND output IS NOT NULL) AS preview
+                FROM topic_review_jobs GROUP BY topic""")}
+        rows=[]
+        for group in groups:
+            theme=group["topic"]
+            job=progress.get(theme)
+            status="暂无新增批次" if cutoff else "暂无可综合正文"
+            if job:
+                status="已生成主题综述" if job["reviewed"] else f'综合进度 {job["done"]}/{job["total"]}'
+                if job["preview"] and not job["reviewed"]:
+                    status="导读可读 · "+status
+            rows.append(f'<tr><th><a href="{url("/reviews",theme=theme)}">{esc(theme)}</a></th>'
+                        f'<td>{group["sources"]:,}</td><td>{group["substantive"]:,}</td><td>{esc(status)}</td></tr>')
+        counts=db.execute("""SELECT count(*) total,
+                sum(ts.source IS NOT NULL) processed, sum(ts.text_quality='substantive') readable
+            FROM sources s LEFT JOIN topic_sources ts ON ts.source=s.id AND ts.fingerprint=s.fingerprint
+            WHERE s.state='indexed'""").fetchone()
+        return (baseline+f'<p>已归类 {counts["processed"] or 0:,} / {counts["total"]:,} 条索引记录，其中 '
+                f'{counts["readable"] or 0:,} 条有可综合文字。综述可回到引用段落核对。</p>'
+                '<div class="table-wrap"><table><thead><tr><th>主题</th><th>归入资料</th><th>有正文</th>'
+                '<th>AI 综述状态</th></tr></thead><tbody>'+"".join(rows)+"</tbody></table></div>")
+    summary=db.execute("SELECT output FROM topic_review_jobs WHERE topic=? AND node=''",(theme,)).fetchone()
+    progress=db.execute("SELECT count(*) total,count(output) done,sum(error IS NOT NULL) retry"
+                        " FROM topic_review_jobs WHERE topic=?",(theme,)).fetchone()
+    batch=args.get("batch","")
+    batch_links=""
+    if summary and summary["output"] is None:
+        batches=db.execute("""SELECT node FROM topic_review_jobs
+            WHERE topic=? AND node<>'' AND output IS NOT NULL ORDER BY length(node),node LIMIT 24""",(theme,))
+        batch_links=" ".join(f'<a class="chip" href="{url("/reviews",theme=theme,batch=row["node"])}">查看第 {i} 组综述</a>'
+                             for i,row in enumerate(batches,1))
+    if batch:
+        summary=db.execute("SELECT output FROM topic_review_jobs WHERE topic=? AND node=?",(theme,batch)).fetchone()
+    html=(f'<p><a href="/reviews">全部主题</a></p><h2>{esc(theme)}</h2>'
+          f'<p>已生成 {progress["done"]:,} / {progress["total"]:,} 组'
+          +(f'，有 {progress["retry"]} 组等待重试' if progress["retry"] else "")
+          +f'</p><div class="tags">{batch_links}</div>')
+    if summary:
+        preview=None if batch or summary["output"] else db.execute(
+            "SELECT output FROM topic_review_jobs WHERE topic=? AND node='preview' AND output IS NOT NULL",(theme,)).fetchone()
+        if preview:
+            html+='<h2>主题导读 · 代表资料</h2>'+review_sections(db,preview["output"])
+        else:
+            html+=f'<h2>{"分组综述" if batch else "主题综述"} · AI 整理</h2>'+review_sections(db,summary["output"])
+    page=max(1,int(args.get("page","1"))) if args.get("page","1").isdecimal() and len(args.get("page","1"))<7 else 1
+    samples=db.execute("""SELECT s.id,s.title,s.feed,min(e.passage) AS passage,ts.text_quality
+            FROM topic_sources ts JOIN json_each(ts.topics) t JOIN sources s ON s.id=ts.source
+            LEFT JOIN topic_evidence e ON e.topic=t.value AND e.source=s.id
+            WHERE t.value=? AND s.state='indexed' AND ts.fingerprint=s.fingerprint
+            GROUP BY s.id ORDER BY (ts.text_quality<>'substantive'),s.title,s.id LIMIT 51 OFFSET ?""",
+            (theme,(page-1)*50)).fetchall()
+    links="".join(f'<li><a href="{url("/source",id=row["id"],p=row["passage"] or "")}">{esc(row["title"])}</a>'
+                  f' · {esc(FEEDS.get(row["feed"],row["feed"]))}'
+                  +(" · 仅元数据" if row["text_quality"]!="substantive" else "")+"</li>" for row in samples[:50])
+    return (html+'<h2>纳入资料</h2><ul>'+links+'</ul><div class="actions">'
+            +(f'<a href="{url("/reviews",theme=theme,batch=batch,page=page-1)}">上一页</a>' if page>1 else "")
+            +(f'<a href="{url("/reviews",theme=theme,batch=batch,page=page+1)}">下一页</a>' if len(samples)>50 else "")
+            +'</div>')
+
+def source_idea_counts(db):
+    rows=db.execute("""
+        WITH cited AS (
+            SELECT DISTINCT i.id AS idea_id,
+                CASE j.type WHEN 'text' THEN j.value WHEN 'object' THEN json_extract(j.value,'$.source_id') END AS source_id
+            FROM ideas i JOIN json_each(i.body,'$.source_refs') j
+        )
+        SELECT s.feed,
+               COUNT(DISTINCT CASE WHEN s.state='indexed' THEN s.id END) AS indexed,
+               COUNT(DISTINCT cited.idea_id) AS ideas
+        FROM sources s LEFT JOIN cited ON s.id=cited.source_id
+        WHERE s.feed='feishu' OR (s.feed='zotero' AND s.kind='note')
+        GROUP BY s.feed
+    """)
+    counts={row["feed"]:row for row in rows}
+    cells=[]
+    for feed,label,kind in (("feishu","飞书",""),("zotero","Zotero 笔记","note")):
+        indexed,ideas=(counts[feed]["indexed"],counts[feed]["ideas"]) if feed in counts else (0,0)
+        cells.append(f'<tr><th><a href="{url("/sources",feed=feed,kind=kind,state="indexed")}">{label}</a></th>'
+                     f'<td>{indexed:,}</td><td>{ideas:,}</td></tr>')
+    return ('<section><h2>资料索引与思想引用</h2><div class="table-wrap"><table><thead>'
+            '<tr><th>来源</th><th>已索引资料</th><th>引用此来源的思想</th></tr></thead>'
+            '<tbody>'+"".join(cells)+'</tbody></table></div></section>')
+
 def sources_page(db,args):
     feed=args.get("feed","")
     details=[]
     if feed:
         state=args.get("state","")
+        kind=args.get("kind","")
         page=max(1,min(10000,int(args.get("page","1")) if args.get("page","").isdecimal() else 1))
-        cond=" WHERE feed=?"+(" AND state=?" if state else "")
-        params=[feed]+([state] if state else [])
+        cond=" WHERE feed=?"+(" AND state=?" if state else "")+(" AND kind=?" if kind else "")
+        params=[feed]+([state] if state else [])+([kind] if kind else [])
         rows=db.execute("SELECT id,title,kind,state,error,modified FROM sources"+cond+
                         " ORDER BY CASE state WHEN 'failed' THEN 0 WHEN 'missing' THEN 1 ELSE 2 END, modified DESC,id LIMIT 51 OFFSET ?",
                         [*params,(page-1)*50]).fetchall()
@@ -620,11 +740,11 @@ def sources_page(db,args):
         for r in rows[:50]:
             table.append(f'<tr><th><a href="{url("/source",id=r["id"])}">{esc(r["title"])}</a></th><td>{esc(r["kind"])}</td>'
                          f'<td>{esc(r["state"])}</td><td>{esc(stamp(r["modified"]))}</td><td>{esc(r["error"])}</td></tr>')
-        links="".join(f'<a class="chip" href="{url("/sources",feed=feed,state=value)}">{label}</a>' for value,label in
+        links="".join(f'<a class="chip" href="{url("/sources",feed=feed,kind=kind,state=value)}">{label}</a>' for value,label in
                       (("","全部"),("indexed","已索引"),("failed","失败"),("missing","源文件缺失")))
-        pager=(f'<a href="{url("/sources",feed=feed,state=state,page=page-1)}">上一页</a>' if page>1 else "")
+        pager=(f'<a href="{url("/sources",feed=feed,kind=kind,state=state,page=page-1)}">上一页</a>' if page>1 else "")
         if len(rows)>50:
-            pager+=f'<a href="{url("/sources",feed=feed,state=state,page=page+1)}">下一页</a>'
+            pager+=f'<a href="{url("/sources",feed=feed,kind=kind,state=state,page=page+1)}">下一页</a>'
         details.append(f'<section><h2>{esc(FEEDS.get(feed,feed))}</h2><div class="tags">{links}</div>')
         details.append('<div class="table-wrap"><table><thead><tr><th>原始资料</th><th>类型</th><th>状态</th><th>修改时间</th><th>错误</th></tr></thead>'
                        '<tbody>'+''.join(table)+'</tbody></table></div>' if table else empty("当前筛选范围内没有记录。"))
@@ -638,7 +758,7 @@ def sources_page(db,args):
     button=(f'<form method="post" action="/sync">{form_guard()}'
             +hidden("feed",feed if feed in SYNC_FEEDS else "")
             +f'<button type="submit">{"同步此数据源" if feed in SYNC_FEEDS else "手动同步"}</button></form>')
-    return status+status_table(db)+"".join(details),button
+    return status+source_idea_counts(db)+status_table(db)+"".join(details),button
 
 def reports_page(args):
     directory=STATE/"reports"
@@ -652,17 +772,7 @@ def reports_page(args):
         raise KeyError("找不到该报告")
     navigation="".join(f'<li><a href="{url("/reports",report=p.name)}">{esc(p.stem)}</a></li>' for p in files[:100])
     body=current.read_text(encoding="utf-8")[:250000]
-    sections=[]
-    for block in re.split(r"\n\s*\n",body):
-        lines=block.splitlines()
-        if len(lines)==1 and re.match(r"^#{1,6} ",block):
-            sections.append(f'<h3>{rich(block.split(" ",1)[1])}</h3>')
-        elif lines and all(line.startswith(("- ","* ")) for line in lines):
-            entries="".join(f'<li>{rich(line[2:])}</li>' for line in lines)
-            sections.append(f'<ul>{entries}</ul>')
-        elif block:
-            sections.append(prose(block))
-    return (f'<div class="detail-grid"><section><h2>{esc(current.stem)}</h2>{"".join(sections)}</section>'
+    return (f'<div class="detail-grid"><section><h2>{esc(current.stem)}</h2>{prose(body)}</section>'
             f'<aside><h2>报告列表</h2><ul>{navigation}</ul></aside></div>')
 
 def prefill(db,args):
@@ -758,9 +868,8 @@ class Handler(BaseHTTPRequestHandler):
         route=split.path
         try:
             args={k:v[-1] for k,v in parse_qs(split.query,max_num_fields=30).items()}
-            if route in ("/web.css","/web.js"):
-                assets={"/web.css":"text/css; charset=utf-8","/web.js":"text/javascript; charset=utf-8"}
-                self.send_body(200,(APP/route[1:]).read_bytes(),assets[route])
+            if route in ASSETS:
+                self.send_body(200,(APP/route[1:]).read_bytes(),ASSETS[route])
                 return
             if route=="/favicon.ico":
                 self.send_body(204,b"")
@@ -777,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif route=="/ask":
                     self.page(route,"本地资料问答",answer_page(db,args))
                 elif route=="/ideas":
-                    self.page(route,"研究思想",ideas_page(db,args),'<a class="primary" href="/idea/new">记录思想</a>')
+                    self.page(route,"研究工作台",ideas_page(db,args),'<a class="primary" href="/idea/new">记录思想</a>')
                 elif route=="/idea":
                     self.page("/ideas",*idea_detail(db,args))
                 elif route=="/idea/new":
@@ -787,13 +896,15 @@ class Handler(BaseHTTPRequestHandler):
                 elif route=="/source":
                     self.page("/sources",*source_page(db,args))
                 elif route=="/sources":
-                    self.page(route,"数据源",*sources_page(db,args))
+                    self.page(route,"资料管理",*sources_page(db,args))
                 elif route=="/graph":
                     self.page(route,"关系图",graph_page(db,args))
                 elif route=="/timeline":
                     self.page(route,"演化记录",timeline_page(db,args))
                 elif route=="/topics":
                     self.page(route,"论文选题",topics_page(db))
+                elif route=="/reviews":
+                    self.page(route,"专题综述",review_page(db,args))
                 elif route=="/reports":
                     self.page(route,"研究报告",reports_page(args))
                 else:

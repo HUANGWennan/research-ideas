@@ -211,7 +211,7 @@ def main():
     os.umask(0o077)
     STATE.mkdir(exist_ok=True,parents=True)
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=("sync","files","file-events","watch-plan","vectors","run","backup","week","month","restore","status","publish"))
+    parser.add_argument("action",choices=("sync","files","file-events","watch-plan","vectors","run","backup","week","month","restore","status","publish","review"))
     parser.add_argument("parameters",nargs="*")
     args=parser.parse_args()
     if args.action=="watch-plan":
@@ -258,6 +258,9 @@ def main():
         elif args.action=="vectors": vectors(int(args.parameters[0]) if args.parameters else 320, "priorities" in args.parameters)
         elif args.action=="backup": print(backup())
         elif args.action=="publish": print(publish())
+        elif args.action=="review":
+            from topic_review import run_reviews
+            print(dump(run_reviews(int(args.parameters[0]) if args.parameters else 4)))
         else: print(report(args.action))
 if __name__=="__main__":
     main()
