@@ -5,6 +5,13 @@
 <a name="chinese"></a>
 ## 中文
 
+### 跨平台科研记录与增量核对
+
+- 用 `capture_chat` 记录逐字原话，用 `capture_research_progress` 另存 AI 推导或阶段结果。后者必填 platform、title、content，可附 user_quote、evidence 和 next_steps。支持 ChatGPT Chat、ChatGPT Work、DeepSeek Harness 和 Codex。客户端需主动调用。只读模式禁用这两个写入工具。
+- 在本地运行 `python3 -B export_delta.py old.zip new.zip`，按会话、发言角色、消息 ID 和文本指纹比较官方导出的当前分支。输出只含待核读的会话 ID 与计数，不写库。请将输出保密。删除的消息、其他分支和附件不在比较范围。核读后再选取有价值的摘录入库。
+- 飞书笔记迁入 Zotero 后，可用 `python3 -B zotero_migration_aliases.py imports.jsonl --dry-run` 验证导入记录。每行提供 key、token 和导入时的 note_sha256。核对后用 --sync 替代 --dry-run 注册并同步。仅当原件已索引且副本未改动时跳过重复索引。
+
+
 在本机整理研究假设、推导、未解决问题和阅读笔记。每条思想可以保留来源段落、归属、验证状态和修订历史。Web 界面包含中文全文检索、LaTeX 公式检索、思想列表、关系图和时间线。语义检索可选用本机 Ollama 和 BGE-M3。
 
 ## 专题综述与 MCP
@@ -38,6 +45,9 @@ python3 -B web.py
 
 <a name="english"></a>
 ## English
+
+Use capture_chat for exact user quotes and capture_research_progress for separately attributed milestones. Both require a write-enabled client. Run `python3 -B export_delta.py old.zip new.zip` locally to identify new or edited messages on active branches. The private output contains session IDs and counts. Review candidates before saving excerpts. Registered Zotero migration aliases suppress duplicate indexing only while an indexed original exists and the imported note is unchanged.
+
 
 A local workspace for research hypotheses, derivations, open questions, and reading notes. Ideas retain source excerpts, attribution, verification status, and revision history. The web interface offers Chinese full-text search, LaTeX formula search, a list, a relationship graph, and a timeline. Semantic search can use local Ollama with BGE-M3.
 

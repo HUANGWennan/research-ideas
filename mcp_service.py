@@ -4,8 +4,8 @@ import json
 import re
 import sys
 
-from capture_chat import FIELDS as CHAT_CAPTURE_FIELDS, capture
-from db import RESULT, RELATIONS, connect, digest, dump, idea_get, idea_save, search
+from capture_chat import FIELDS as CHAT_CAPTURE_FIELDS, PROGRESS_FIELDS, capture, capture_progress
+from db import RESULT, RELATIONS, connect, digest, dump, idea_get, idea_save, is_open_question, search
 
 LIST_ID={"idea_id": {"type":"string","description":"Stable UUID returned from the idea index"}}
 QUERY={"query":{"type":"string"},"mode":{"type":"string","enum":["hybrid","keyword","semantic","formula"]},
@@ -29,8 +29,9 @@ READ={
  "get_sync_status":("Show actual last run and coverage per source.",{},[]),
 }
 WRITE={
- "capture_chat":("Save one significant ChatGPT user idea with exact quote, optionally a verified conversation URL.",
+ "capture_chat":("Automatically save one significant verbatim user research idea at a meaningful turn, with the actual platform; never use AI text as user quote.",
                  CHAT_CAPTURE_FIELDS,["title","quote"]),
+ "capture_research_progress":("Automatically save one substantial research milestone; AI content is labeled separately, optional user_quote must be verbatim. Use actual platform, avoid duplicate or routine messages.",PROGRESS_FIELDS,["platform","title","content"]),
  "create_idea":("Create one idea. Provide the exact original source and quoted evidence for user attribution.",
                 {"body":{"type":"object"},"reason":{"type":"string"},"dedup":{"type":"string"}},["body","reason"]),
  "update_idea":("Update one idea, appending a revision. Requires current version.",
@@ -55,7 +56,7 @@ def call(name, args):
             for row in db.execute("SELECT id,body FROM ideas ORDER BY updated DESC"):
                 i=idea_get(db,row["id"])
                 if name=="search_models" and i["idea_type"] not in ("数学模型","数学证明"): continue
-                if name in ("search_questions","list_open_questions") and (i["idea_type"]!="未解决问题" or i["research_status"] in ("已验证","已否定")): continue
+                if name in ("search_questions","list_open_questions") and not is_open_question(i): continue
                 if all(t in row["body"].lower() for t in terms):
                     matches.append({k:i[k] for k in ("idea_id","title","summary","idea_type","author_type","research_status","source_refs")})
                 if len(matches)>=50: break
@@ -81,6 +82,8 @@ def call(name, args):
                     "vectors":db.execute("SELECT count(*) FROM vectors").fetchone()[0]}
         if name=="capture_chat":
             return capture(db,args)
+        if name=="capture_research_progress":
+            return capture_progress(db,args)
         if name=="create_idea":
             body=args["body"]
             key=args.get("dedup") or digest(dump({"sources":body.get("source_refs",[]),"quotes":body.get("source_excerpts",[]),
@@ -118,7 +121,7 @@ def main():
                 version=params.get("protocolVersion")
                 supported=("2024-11-05","2025-03-26","2025-06-18","2025-11-25")
                 result={"protocolVersion":version if version in supported else supported[-1],
-                        "capabilities":{"tools":{}},"serverInfo":{"name":"Research Ideas "+("Write" if cli.write else "Read"),"version":"1.0.0"}}
+                        "capabilities":{"tools":{}},"serverInfo":{"name":"Research Ideas "+("Write" if cli.write else "Read"),"version":"1.1.0"},"instructions":"At significant research turns capture verbatim user ideas; at meaningful research milestones capture research progress, with actual platform, separate AI authorship, evidence and limits. No routine or sensitive content. Verify saved receipt."}
             elif method=="ping": result={}
             elif method=="tools/list":
                 result={"tools":[{"name":n,"description":d,"inputSchema":{"type":"object","properties":p,

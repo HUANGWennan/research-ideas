@@ -365,6 +365,9 @@ def zotero_link(prefix,key,kind="items"):
     return f"zotero://select/{target}/{kind}/{key}"
 
 def sync_zotero():
+    from zotero_migration_aliases import load_aliases, matched_duplicate
+    aliases=load_aliases()
+    aliases_suppressed=0
     with connect() as db:
         try:
             groups,_=zotero_get("users/0/groups")
@@ -426,6 +429,19 @@ def sync_zotero():
                     if not any(p[2].strip() for p in passages):
                         passages=[(place,"批注位置",f"{x.get('annotationType','')} 批注（无可读文字或评论）",[])]
                 elif kind=="note":
+                    migration_source=(matched_duplicate(db,x,aliases) if prefix=="users/0" else None)
+                    if migration_source:
+                        aliases_suppressed+=1
+                        # Keep historical passage IDs when a worker indexed the duplicate
+                        # before it was registered. Live search/review use state='indexed'.
+                        meta.update({"migration_alias_of":migration_source["id"],
+                                     "migration_original_url":migration_source["locator"]})
+                        db.execute("""INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                           ON CONFLICT(id) DO UPDATE SET state='alias',meta=excluded.meta,error=NULL,
+                               modified=excluded.modified, fingerprint=excluded.fingerprint""",
+                           (sid,"zotero",kind,title,url,author,x.get("dateModified",""),
+                            digest(dump([x,meta,title,author])+":v3"),dump(meta),"alias",None))
+                        continue
                     body=plain(x.get("note",""))
                     if title=="独立笔记" and body:
                         title=body.splitlines()[0][:130]
@@ -442,4 +458,6 @@ def sync_zotero():
                     db.execute("UPDATE sources SET state='missing' WHERE id=?",(row[0],))
         counts=db.execute("SELECT kind,count(*) FROM sources WHERE feed='zotero' AND state='indexed' GROUP BY kind").fetchall()
         detail="本地 API，只读。"+ "、".join(f"{k} {n}" for k,n in counts)+ f"。发现 {attachment_count} 个附件记录，附件全文与图像批注 OCR 未单独索引。"
+        if aliases_suppressed:
+            detail+=f" {aliases_suppressed} 条未修改的飞书迁入副本保留原件索引，不重复入库。"
         run_record(db,"zotero","部分" if errors else "已同步",detail+" ".join(errors),sum(n for _,n in counts) if not errors else None)
