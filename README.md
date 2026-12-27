@@ -41,6 +41,22 @@ python3 -B web.py
 
 本仓库包含应用源码。初次启动使用空数据库。检索、来源定位和备份应在你自己的设备和授权范围内使用。
 
+### 研究工作台
+
+首页提供快速记录和研究雷达。原话与后续分析分栏保存。专题抽取会过滤模板与管理日志，原索引不变。可用 `RESEARCH_IDEAS_TOPIC_RULES` 指向私有的主题正则表。资料规划使用 `python3 research_corpus.py --help`。使用独立数据目录，首次启动服务后运行下列命令生成雷达文件。
+
+空白配置使用虚构的样本量过滤器。要自定义主题，请在本地 JSON 文件中提供 `projects` 数组。每项包含 `id`、`title`、`scope`、`anchors` 和 `mechanisms`，后两项为可信的正则表达式数组。
+
+```sh
+printf '{}\n' > "$RESEARCH_IDEAS_STATE/demo-seed.json"
+python3 research_radar.py --db "$RESEARCH_IDEAS_STATE/research.sqlite3" \
+  --seed "$RESEARCH_IDEAS_STATE/demo-seed.json" \
+  --output "$RESEARCH_IDEAS_STATE/research-radar.json"
+python3 -m unittest test_workbench
+```
+
+`bridge_delta.py` 为 Dot 适配器提供离线分块传输。测试展示基线创建、增量发布与恢复。仅传入已关闭的专用快照目录，目录内的所有文件均可能被收录。分块经过压缩但未加密，可能包含完整记录。请保护两端的存储。本仓库不提供账号、托管传输或定时导出。
+
 ---
 
 <a name="english"></a>
@@ -48,6 +64,8 @@ python3 -B web.py
 
 Use capture_chat for exact user quotes and capture_research_progress for separately attributed milestones. Both require a write-enabled client. Run `python3 -B export_delta.py old.zip new.zip` locally to identify new or edited messages on active branches. The private output contains session IDs and counts. Review candidates before saving excerpts. Registered Zotero migration aliases suppress duplicate indexing only while an indexed original exists and the imported note is unchanged.
 
+
+For `capture_research_progress`, supply `platform`, `title` and `content`. Optional fields are `user_quote`, `evidence` and `next_steps`. Export comparisons exclude attachments, other branches and deleted messages. Check migration mappings with `python3 -B zotero_migration_aliases.py imports.jsonl --dry-run`. Each line contains `key`, `token` and `note_sha256`. Replace `--dry-run` with `--sync` after review.
 
 A local workspace for research hypotheses, derivations, open questions, and reading notes. Ideas retain source excerpts, attribution, verification status, and revision history. The web interface offers Chinese full-text search, LaTeX formula search, a list, a relationship graph, and a timeline. Semantic search can use local Ollama with BGE-M3.
 
@@ -75,11 +93,12 @@ Open [http://127.0.0.1:8767](http://127.0.0.1:8767). Put selected material in th
 - **Feishu:** Put manual exports in the state directory's `imports/feishu/`, or use your own authorized CLI via `RESEARCH_IDEAS_FEISHU_CLI`, `RESEARCH_IDEAS_FEISHU_PROFILE`, and `RESEARCH_IDEAS_FEISHU_HOST`.
 - **Academic chats:** Place selected exports in `imports/chatgpt/` under the state directory, or provide JSON on stdin to `capture_chat.py` with at least `title` and `quote`. Import only what you intend to keep.
 - **Backups:** `python3 -B maintenance.py backup` creates and validates a SQLite copy. Pass your own sync location via `RESEARCH_IDEAS_PORTABLE` for portable snapshots and backup history.
-## 研究工作台 / Research workbench
 
-首页提供快速记录和研究雷达。原话与后续分析分栏保存。专题抽取会过滤模板与管理日志，原索引不变。可用 `RESEARCH_IDEAS_TOPIC_RULES` 指向私有的主题正则表。资料规划使用 `python3 research_corpus.py --help`。使用独立数据目录，首次启动服务后运行下列命令生成雷达文件。
+### Research workbench
 
-Set STATE via the start instructions above. An empty seed uses a synthetic sample-size filter. To customize, replace it locally with a JSON object containing a `projects` array. Each project takes an id, title, scope, anchors and mechanisms. The last two are arrays of trusted regular expressions.
+Quick capture keeps original wording separate from follow-up analysis. Topic extraction filters templates and administrative logs while preserving the original index. Run `python3 research_corpus.py --help` for corpus planning. After the first launch, generate the radar in a separate state directory.
+
+Set `RESEARCH_IDEAS_STATE` via the start instructions above. An empty seed uses a synthetic sample-size filter. To customize, replace it locally with a JSON object containing a `projects` array. Each project takes an id, title, scope, anchors and mechanisms. The last two are arrays of trusted regular expressions.
 
 ```sh
 printf '{}\n' > "$RESEARCH_IDEAS_STATE/demo-seed.json"
