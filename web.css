@@ -144,3 +144,54 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .dashboard-search { padding: 12px; }
   .searchline button { min-width: unset; }
 }
+
+/* Decision-first Research Radar: short results on top, details on demand. */
+.radar-intro { margin: 0 0 16px; }
+.radar-intro p { margin: 0 0 5px; }
+.radar-decision-lane { margin: 21px 0 24px; }
+.radar-decision-lane > h2 { font-size: 1rem; letter-spacing: .025em; margin: 0 0 8px; }
+.radar-decision-lane > h2 span { font-variant-numeric: tabular-nums; font-weight: 550; color: var(--muted); }
+.radar-decision-main .radar-card { border-inline-start: 4px solid #548471; }
+.radar-decision-background .radar-card { border-inline-start: 4px solid #a4a4a4; }
+.radar-card h3 { margin: 5px 0 8px; font-size: clamp(1.05rem, 2vw, 1.30rem); }
+.radar-card-meta { font-size: .82rem; color: var(--muted); }
+.radar-brief { font-weight: 650; margin: 0 0 12px; max-width: 75ch; }
+.radar-action { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 10px 0; }
+.radar-action dt { font-weight: 650; }
+.radar-action dd { margin: 0; overflow-wrap: anywhere; }
+.radar-evidence { border-top: 1px solid var(--line); padding-top: 6px; margin: 10px 0 0; }
+.radar-evidence summary, .radar-administration summary { cursor: pointer; }
+.radar-administration { margin-top: 28px; }
+@media (max-width: 560px) {
+  .radar-action { display: block; }
+  .radar-action dd { margin-bottom: 7px; }
+}
+
+/* The workbench stays primary; former modules are available on demand. */
+.sitebar .support-menu { position: relative; color: #e4ede4; }
+.sitebar .support-menu summary { cursor: pointer; font-weight: 550; min-height: 40px; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.sitebar .support-menu summary::after { content: "▾"; font-size: .75em; }
+.sitebar .support-links { position: absolute; inset: calc(100% + 3px) auto auto 0; z-index: 5; width: min(16rem,82vw); padding: 8px; background: #fdfdf7; color: var(--ink); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px #0002; }
+.sitebar .support-links a { display: block; color: var(--pine); font-size: .92rem; padding: 6px 10px; border: 0; border-radius: 4px; }
+.sitebar .support-links a:hover, .sitebar .support-links a[aria-current] { color: var(--pine-dark); background: var(--wash); }
+.workbench-controls { display: flex; justify-content: space-between; gap: 10px 18px; align-items: end; flex-wrap: wrap; }
+.workbench-controls .workbench-filter { grid-template-columns: minmax(10rem,20rem) auto auto; margin: 0; }
+.workbench-controls > a { margin: 8px 0; white-space: nowrap; }
+.workbench-directions { display: grid; gap: 10px; margin-top: 14px; }
+.workbench-direction { border-inline-start: 4px solid #548471; margin: 0; padding: 13px 16px 10px; }
+.workbench-direction > .radar-card-meta { margin-bottom: 3px; }
+.workbench-direction > .radar-action { margin-block: 8px; }
+.workbench-direction > details .radar-card { margin: 10px 0 2px; border: 0; padding: 2px 0 0; }
+@media (max-width:850px) {
+  .sitebar nav:has(.support-menu) { overflow: visible; }
+}
+
+.ideas-capture { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; background: var(--paper); margin: 0 0 14px; }
+.ideas-capture form { display: grid; gap: 8px; max-width: 48rem; margin: 12px 0 4px; }
+.ideas-capture small { color: var(--muted); }
+.ideas-capture details+details { margin-top: 8px; font-size: .9rem; }
+.ideas-capture summary.capture-button { display: inline-flex; align-items: center; background: var(--pine); color: white; border-radius: 6px; padding: 7px 13px; list-style: none; }
+.ideas-capture summary.capture-button::-webkit-details-marker { display: none; }
+.ideas-capture form button { justify-self: start; }
+.ideas-capture dt { font-weight: 650; margin-top: .7rem; }
+.ideas-capture dd { margin: .2rem 0; }

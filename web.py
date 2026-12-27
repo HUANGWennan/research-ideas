@@ -21,18 +21,23 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from db import (APP, AUTHORS, CHOICES, LIST_FIELDS, LONG_FIELDS, RELATIONS, STATE,
                 STATUSES, TYPES, MODEL, connect, get_setting, idea_get, idea_save, is_open_question, search)
 
+from radar_web import radar_page
+from quick_capture import capture_panel, record as capture_idea, review_panel
+
 PORT = int(os.environ.get("RESEARCH_IDEAS_PORT", "8767"))
 HOST = "127.0.0.1"
 TOKEN = secrets.token_urlsafe(32)
-NAV = (("/", "概览"), ("/search", "检索与问答"), ("/reviews", "专题综述"),
-       ("/ideas", "研究工作台"), ("/sources", "资料管理"))
+# The dropdown names destinations, not every page. Keep stable URLs
+# for old bookmarks and links from Zotero; secondary tools live in tabs.
+SUPPORT_NAV = (("/search", "查资料"), ("/reviews", "专题综述"),
+               ("/ideas", "研究档案"), ("/sources", "资料管理"))
 WORKSPACE_TABS = {
     "/search": (("/search", "检索"), ("/ask", "问答")),
     "/ideas": (("/ideas", "研究思想"), ("/topics", "论文选题"), ("/graph", "关系图"), ("/timeline", "演化记录")),
-    "/sources": (("/sources", "数据源"), ("/reports", "研究报告")),
+    "/sources": (("/sources", "数据源"), ("/reports", "研究报告"), ("/overview", "原资料概览")),
 }
 SECTION_FOR = {href: home for home, tabs in WORKSPACE_TABS.items() for href, _ in tabs}
-FEEDS = {"idea":"思想目录","research":"研究项目","course":"课程资料","zotero":"Zotero","zotero-ocr":"Zotero 图像 OCR","feishu-live":"飞书实时同步","vectors":"语义索引",
+FEEDS = {"idea":"思想目录","research":"桌面研究项目","course":"课程资料","zotero":"Zotero","zotero-ocr":"Zotero 图像 OCR","feishu-live":"飞书实时同步","vectors":"语义索引",
          "feishu":"飞书","ai":"AI 学术记录","curated":"已核对摘录"}
 SEARCH_FEEDS = [(feed,label) for feed,label in FEEDS.items() if feed not in ("zotero-ocr","feishu-live","vectors","curated")]
 SYNC_FEEDS = set(FEEDS) - {"curated"}
@@ -73,10 +78,10 @@ def rich(value):
 
 def layout(path, title, main, action=""):
     group=SECTION_FOR.get(path,path)
-    nav="".join(
-        f'<a href="{href}" class="{"active" if group==href else ""}"'
-        f'{" aria-current=page" if path==href else " aria-current=location" if group==href else ""}>{label}</a>'
-        for href,label in NAV)
+    workbench=path in ("/","/radar")
+    main_link='<a href="/" class="workbench-home'+(' active" aria-current="page"' if workbench else '"')+'>研究工作台</a>'
+    links="".join(f'<a href="{href}"'+(' aria-current="page"' if group==href else '')+f'>{label}</a>' for href,label in SUPPORT_NAV)
+    nav=main_link+'<details class="support-menu"><summary>资料与工具</summary><div class="support-links">'+links+'</div></details>'
     tabs=WORKSPACE_TABS.get(group,())
     subnav=('<nav aria-label="栏目导航" class="tabs workspace-tabs">'+"".join(
         f'<a href="{href}" class="{"active" if path==href else ""}"'
@@ -88,7 +93,7 @@ def layout(path, title, main, action=""):
     <script src="/katex-0.19.1.min.js" defer></script>
     <script src="/render-text.js" defer></script>
     <script src="/web.js" defer></script></head><body><header class="sitebar">
-    <a class="brand" href="/"><span aria-hidden="true">R<span>I</span></span>Research Ideas</a>
+    <span class="brand"><span aria-hidden="true">R<span>I</span></span>Research Ideas</span>
     <nav aria-label="主导航">{nav}</nav></header><main><div class="heading">
     <h1>{esc(title)}</h1>{action}</div>{subnav}{main}</main></body></html>"""
 
@@ -236,6 +241,7 @@ def dashboard(db):
     topics=Counter(topic for x in ideas for topic in x.get("research_topics",[]) if x.get("research_status") not in ("已否定","暂时搁置"))
     topic_links=" ".join(f'<a class="chip" href="{url("/ideas",topic=k)}">{esc(k)} · {n}</a>' for k,n in topics.most_common(12))
     return ('<section class="dashboard-search">'+search_controls({},False)+f'<p class="muted">{coverage}</p></section>'
+            +'<section class="item"><h2><a href="/radar">研究雷达：从原话和证据找到可检验问题</a></h2><p class="muted">按项目查看候选问题、已核证据、待补缺口和下一步，不把候选当作确认原创。</p></section>'
             +baseline_progress(db)+f'<div class="metrics">{tiles}</div><section><h2>思想条目的研究方向</h2>{topic_links or empty("添加研究主题后可从这里查看相关思想。")}</section>'
             '<div class="columns"><section><h2>最近新增的思想</h2>'+("".join(map(idea_card,new)) or empty("尚无研究思想。","/idea/new","添加思想"))
             +'</section><section><h2>最近修改的思想</h2>'+(mod or empty("尚无已修改的思想。"))+'</section></div>')
@@ -492,7 +498,7 @@ def idea_detail(db,args):
                   f'<form method="post" action="/idea/restore">{form_guard()}{hidden("id",iid)}'
                   f'{hidden("expected",current["version"])}{hidden("version",value["version"])}'
                   '<button class="quiet" type="submit">恢复为新的版本</button></form></div>')
-    body=idea_body(db,value)
+    body=idea_body(db,value)+(review_panel(db,iid) if value["version"]==current["version"] else "")
     relations=db.execute("SELECT * FROM links WHERE a=? OR b=? ORDER BY kind,a,b",(iid,iid)).fetchall()
     relation_html=[]
     for link in relations:
@@ -585,11 +591,50 @@ def topics_page(db):
         return empty("已有选题会在这里显示。","/ideas","查看研究思想")
     return "".join(idea_card(x) for x in ideas)
 
+# Treat a nonempty JSON array of sections as generated. Empty arrays are
+# the local pipeline's explicit insufficient-evidence/skipped sentinel.
+REVIEW_SECTION_COUNT = "CASE WHEN json_valid(output) THEN CASE WHEN json_type(output)='array' THEN json_array_length(output) ELSE -1 END ELSE -1 END"
+LEGACY_THEME_PREFIX = "待归主题"
+
+def legacy_review_archive(db,args):
+    query=args.get("q","").strip()[:180]
+    search_box=(f'<form action="/reviews" method="get" class="filters"><input type="hidden" name="legacy" value="1">'
+                f'<label>草稿题名或内容<input name="q" value="{esc(query)}" maxlength="180"></label>'
+                '<button type="submit">查找草稿</button></form>')
+    match="(instr(topic,?)>0 OR instr(output,?)>0)"
+    where=f"topic LIKE ? AND ({REVIEW_SECTION_COUNT})>0"+(" AND "+match if query else "")
+    params=(LEGACY_THEME_PREFIX+"%",)+(query,query) if query else (LEGACY_THEME_PREFIX+"%",)
+    archived=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_previous_local_drafts'").fetchone()
+    candidates="SELECT topic,node,output FROM topic_review_jobs"
+    if archived:
+        candidates+=" UNION SELECT topic,node,output FROM topic_previous_local_drafts"
+    cte="WITH legacy(topic,node,output) AS ("+candidates+") "
+    total=db.execute(cte+"SELECT count(*) FROM legacy WHERE "+where,params).fetchone()[0]
+    hits=db.execute(cte+"SELECT topic,node,output FROM legacy WHERE "+where+" ORDER BY topic,node LIMIT 40",params)
+    blocks=[]
+    for row in hits:
+        # Escaped raw artifact, intentionally not styled/labeled as a review.
+        parsed=json.loads(row["output"])
+        raw=json.dumps(parsed,ensure_ascii=False,indent=2)
+        if len(raw)>48000: raw=raw[:48000]+"\n[页面预览截断，原记录完整保留]"
+        locator=f'<a href="{url("/reviews",theme=row["topic"])}">查看来源资料</a>'
+        label=f'{esc(row["topic"])} · {esc(row["node"] or "主题草稿")}'
+        blocks.append(f'<details class="item"><summary>{label}</summary><p>{locator}</p><pre>{esc(raw)}</pre></details>')
+    return ('<p><a href="/reviews">返回综述</a></p><h2>历史本地草稿（非学术综述）</h2>'
+            '<p>仅供追溯。这里保留的是旧版自动生成内容，未经人工核验，不计入已生成的学术综述。</p>'
+            +search_box+f'<p class="muted">{total:,} 条匹配'+(" · 只显示前 40 条，请缩小检索范围" if total>40 else "")+'</p>'
+            +("".join(blocks) or empty("没有符合条件的历史草稿。")))
+
 def review_sections(db, stored, baseline=False):
     if not stored:
         return empty("仍在整理此范围的材料。")
+    items=json.loads(stored)
+    if not items:
+        return empty("此批资料的证据不足，未生成综述。")
+    if not isinstance(items,list):
+        return empty("无法读取此批整理结果。")
     sections=[]
-    for item in json.loads(stored):
+    for item in items:
         paragraphs="".join(
             f'<h4>{label}</h4>{prose(item[key])}' for key,label in (
                 ("background","背景"),("findings","结论与依据"),("limits","限制或未解问题"),
@@ -614,8 +659,7 @@ def review_sections(db, stored, baseline=False):
     return "".join(sections)
 
 def review_page(db,args):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_review_jobs'").fetchone():
-        return empty("首次材料整理正在初始化。")
+    has_jobs=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_review_jobs'").fetchone()
     theme=args.get("theme","")
     cutoff=get_setting(db,"topic_review_baseline_at")
     authored=args.get("review","")
@@ -626,6 +670,16 @@ def review_page(db,args):
         return (f'<p><a href="/reviews">全部综述</a></p><h2>{esc(item["title"])}</h2>'
                 f'<p class="muted">ChatGPT 存量综述 · 更新于 {esc(stamp(item["updated"]))}</p>'
                 +review_sections(db,item["sections"],baseline=True))
+    if not has_jobs:
+        return empty("首次材料整理正在初始化。")
+    if args.get("legacy")=="1":
+        return legacy_review_archive(db,args)
+    dot_mode=False
+    try:
+        dot_mode=json.loads((STATE/"research-workflow.json").read_text(encoding="utf-8")).get("review_owner")=="dot"
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    workflow=('<p class="muted">自动生成综述已暂停。同步、向量与资料索引仍运行；新研究问题和结果请看<a href="/">研究工作台</a>。以下保留旧稿及队列。</p>' if dot_mode else "")
     if not theme:
         baseline=""
         if cutoff:
@@ -634,15 +688,18 @@ def review_page(db,args):
             links="".join(f'<li><a href="{url("/reviews",review=row["slug"])}">{esc(row["title"])}</a></li>' for row in authored_rows)
             baseline=(f'<section><h2>存量综述 · ChatGPT</h2><p>资料截点 {esc(stamp(cutoff))}。共 {inventory[0]:,} 条存量记录，'
                       f'其中 {inventory[1] or 0:,} 条有可读正文。按已刊出的专题查看，存量整理仍在进行。</p>'
-                      +("<ul>"+links+"</ul>" if links else "")+'</section><h2>增量综述 · 本地模型</h2>')
+                      +("<ul>"+links+"</ul>" if links else "")+'</section><h2>旧版增量综述 · 本地模型</h2>')
         groups=db.execute("""SELECT j.value AS topic, COUNT(*) AS sources,
                     SUM(ts.text_quality='substantive') AS substantive
-                FROM topic_sources ts JOIN json_each(ts.topics) j GROUP BY j.value
-                ORDER BY (j.value LIKE '待归主题%'),sources DESC,j.value""").fetchall()
-        progress={row["topic"]:row for row in db.execute("""SELECT topic,count(*) AS total,
-                    count(output) AS done, max(node='' AND output IS NOT NULL) AS reviewed,
-                    max(node='preview' AND output IS NOT NULL) AS preview
-                FROM topic_review_jobs GROUP BY topic""")}
+                FROM topic_sources ts JOIN json_each(ts.topics) j
+                WHERE j.value NOT LIKE '待归主题%' GROUP BY j.value
+                ORDER BY sources DESC,j.value""").fetchall()
+        progress={row["topic"]:row for row in db.execute(f"""WITH jobs AS (
+                    SELECT topic,node,({REVIEW_SECTION_COUNT}) AS sections FROM topic_review_jobs
+                    WHERE topic NOT LIKE '待归主题%')
+                SELECT topic,count(*) AS total,sum(sections>0) AS done,sum(sections=0) AS skipped,
+                    max(node='' AND sections>0) AS reviewed,max(node='preview' AND sections>0) AS preview
+                FROM jobs GROUP BY topic""")}
         rows=[]
         for group in groups:
             theme=group["topic"]
@@ -652,39 +709,53 @@ def review_page(db,args):
                 status="已生成主题综述" if job["reviewed"] else f'综合进度 {job["done"]}/{job["total"]}'
                 if job["preview"] and not job["reviewed"]:
                     status="导读可读 · "+status
+                if job["skipped"]:
+                    status+=f' · {job["skipped"]} 组证据不足，未生成'
             rows.append(f'<tr><th><a href="{url("/reviews",theme=theme)}">{esc(theme)}</a></th>'
                         f'<td>{group["sources"]:,}</td><td>{group["substantive"]:,}</td><td>{esc(status)}</td></tr>')
         counts=db.execute("""SELECT count(*) total,
                 sum(ts.source IS NOT NULL) processed, sum(ts.text_quality='substantive') readable
             FROM sources s LEFT JOIN topic_sources ts ON ts.source=s.id AND ts.fingerprint=s.fingerprint
             WHERE s.state='indexed'""").fetchone()
-        return (baseline+f'<p>已归类 {counts["processed"] or 0:,} / {counts["total"]:,} 条索引记录，其中 '
+        return (workflow+baseline+'<p><a href="/reviews?legacy=1">查看历史本地草稿（非学术综述）</a></p>'+f'<p>已归类 {counts["processed"] or 0:,} / {counts["total"]:,} 条索引记录，其中 '
                 f'{counts["readable"] or 0:,} 条有可综合文字。综述可回到引用段落核对。</p>'
                 '<div class="table-wrap"><table><thead><tr><th>主题</th><th>归入资料</th><th>有正文</th>'
                 '<th>AI 综述状态</th></tr></thead><tbody>'+"".join(rows)+"</tbody></table></div>")
-    summary=db.execute("SELECT output FROM topic_review_jobs WHERE topic=? AND node=''",(theme,)).fetchone()
-    progress=db.execute("SELECT count(*) total,count(output) done,sum(error IS NOT NULL) retry"
-                        " FROM topic_review_jobs WHERE topic=?",(theme,)).fetchone()
     batch=args.get("batch","")
-    batch_links=""
-    if summary and summary["output"] is None:
-        batches=db.execute("""SELECT node FROM topic_review_jobs
-            WHERE topic=? AND node<>'' AND output IS NOT NULL ORDER BY length(node),node LIMIT 24""",(theme,))
-        batch_links=" ".join(f'<a class="chip" href="{url("/reviews",theme=theme,batch=row["node"])}">查看第 {i} 组综述</a>'
-                             for i,row in enumerate(batches,1))
-    if batch:
-        summary=db.execute("SELECT output FROM topic_review_jobs WHERE topic=? AND node=?",(theme,batch)).fetchone()
-    html=(f'<p><a href="/reviews">全部主题</a></p><h2>{esc(theme)}</h2>'
-          f'<p>已生成 {progress["done"]:,} / {progress["total"]:,} 组'
-          +(f'，有 {progress["retry"]} 组等待重试' if progress["retry"] else "")
-          +f'</p><div class="tags">{batch_links}</div>')
-    if summary:
-        preview=None if batch or summary["output"] else db.execute(
-            "SELECT output FROM topic_review_jobs WHERE topic=? AND node='preview' AND output IS NOT NULL",(theme,)).fetchone()
-        if preview:
-            html+='<h2>主题导读 · 代表资料</h2>'+review_sections(db,preview["output"])
-        else:
+    html=workflow+f'<p><a href="/reviews">全部主题</a></p><h2>{esc(theme)}</h2>'
+    if theme.startswith(LEGACY_THEME_PREFIX):
+        batch=""
+        html+=('<p class="muted">这些资料尚未形成可核对的研究主题，不提供学术综述。'
+               f'<a href="{url("/reviews",legacy="1",q=theme)}">可另行检索历史草稿</a>。</p>')
+    else:
+        summary=db.execute(f"SELECT output,({REVIEW_SECTION_COUNT}) AS sections FROM topic_review_jobs WHERE topic=? AND node=?",
+                           (theme,batch)).fetchone()
+        progress=db.execute(f"""WITH jobs AS (SELECT output,error,({REVIEW_SECTION_COUNT}) AS sections
+                              FROM topic_review_jobs WHERE topic=?)
+                           SELECT count(*) total,sum(sections>0) done,sum(sections=0) skipped,
+                           sum(output IS NULL AND error IS NOT NULL) retry FROM jobs""",(theme,)).fetchone()
+        batch_links=""
+        if not batch and (not summary or summary["sections"]<=0):
+            batches=db.execute(f"""SELECT node FROM topic_review_jobs
+                WHERE topic=? AND node NOT IN ('','preview') AND ({REVIEW_SECTION_COUNT})>0
+                ORDER BY length(node),node LIMIT 24""",(theme,))
+            batch_links=" ".join(f'<a class="chip" href="{url("/reviews",theme=theme,batch=row["node"])}">查看第 {i} 组综述</a>'
+                                 for i,row in enumerate(batches,1))
+        html+=(f'<p>已生成 {progress["done"] or 0:,} / {progress["total"]:,} 组'
+               +(f'，{progress["skipped"]} 组证据不足，未生成' if progress["skipped"] else "")
+               +(f'，有 {progress["retry"]} 组等待重试' if progress["retry"] else "")
+               +f'</p><div class="tags">{batch_links}</div>')
+        if summary and summary["sections"]>0:
             html+=f'<h2>{"分组综述" if batch else "主题综述"} · AI 整理</h2>'+review_sections(db,summary["output"])
+        elif not batch:
+            preview=db.execute(f"""SELECT output FROM topic_review_jobs
+                WHERE topic=? AND node='preview' AND ({REVIEW_SECTION_COUNT})>0""",(theme,)).fetchone()
+            if preview:
+                html+='<h2>主题导读 · 代表资料</h2>'+review_sections(db,preview["output"])
+            elif summary and summary["sections"]==0:
+                html+=empty("此主题证据不足，未生成主题综述。")
+        elif summary and summary["sections"]==0:
+            html+=empty("此批资料证据不足，未生成综述。")
     page=max(1,int(args.get("page","1"))) if args.get("page","1").isdecimal() and len(args.get("page","1"))<7 else 1
     samples=db.execute("""SELECT s.id,s.title,s.feed,min(e.passage) AS passage,ts.text_quality
             FROM topic_sources ts JOIN json_each(ts.topics) t JOIN sources s ON s.id=ts.source
@@ -871,6 +942,11 @@ class Handler(BaseHTTPRequestHandler):
             if route in ASSETS:
                 self.send_body(200,(APP/route[1:]).read_bytes(),ASSETS[route])
                 return
+            if route in ("/","/radar"):
+                with connect() as db:
+                    panel=capture_panel(db,form_guard(),secrets.token_urlsafe(20),args.get("capture",""))
+                self.page(route,"研究工作台",panel+radar_page(STATE,args))
+                return
             if route=="/favicon.ico":
                 self.send_body(204,b"")
                 return
@@ -878,15 +954,15 @@ class Handler(BaseHTTPRequestHandler):
                 if route=="/health":
                     db.execute("SELECT 1").fetchone()
                     self.send_body(200,'{"status":"ok"}',"application/json")
-                elif route=="/":
+                elif route=="/overview":
                     action='<a class="primary" href="/idea/new">记录思想</a>'
-                    self.page(route,"研究知识库",dashboard(db),action)
+                    self.page(route,"资料概览",dashboard(db),action)
                 elif route=="/search":
                     self.page(route,"检索",render_search(db,args))
                 elif route=="/ask":
                     self.page(route,"本地资料问答",answer_page(db,args))
                 elif route=="/ideas":
-                    self.page(route,"研究工作台",ideas_page(db,args),'<a class="primary" href="/idea/new">记录思想</a>')
+                    self.page(route,"研究思想",ideas_page(db,args),'<a class="primary" href="/idea/new">记录思想</a>')
                 elif route=="/idea":
                     self.page("/ideas",*idea_detail(db,args))
                 elif route=="/idea/new":
@@ -940,7 +1016,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             route=urlsplit(self.path).path
             with connect() as db:
-                if route=="/idea/save":
+                if route=="/idea/quick":
+                    db.execute("BEGIN IMMEDIATE")
+                    iid=capture_idea(db,args.get("text",""),args.get("nonce",""))
+                    db.commit()
+                    self.redirect(url("/",capture=iid)+"#quick-capture")
+                elif route=="/idea/save":
                     value={k:args[k] for k in FIELDS if k in args}
                     iid=args.get("id") or None
                     expected=int(args["version"]) if iid else None

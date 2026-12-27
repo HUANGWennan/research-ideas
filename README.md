@@ -75,3 +75,18 @@ Open [http://127.0.0.1:8767](http://127.0.0.1:8767). Put selected material in th
 - **Feishu:** Put manual exports in the state directory's `imports/feishu/`, or use your own authorized CLI via `RESEARCH_IDEAS_FEISHU_CLI`, `RESEARCH_IDEAS_FEISHU_PROFILE`, and `RESEARCH_IDEAS_FEISHU_HOST`.
 - **Academic chats:** Place selected exports in `imports/chatgpt/` under the state directory, or provide JSON on stdin to `capture_chat.py` with at least `title` and `quote`. Import only what you intend to keep.
 - **Backups:** `python3 -B maintenance.py backup` creates and validates a SQLite copy. Pass your own sync location via `RESEARCH_IDEAS_PORTABLE` for portable snapshots and backup history.
+## 研究工作台 / Research workbench
+
+首页提供快速记录和研究雷达。原话与后续分析分栏保存。专题抽取会过滤模板与管理日志，原索引不变。可用 `RESEARCH_IDEAS_TOPIC_RULES` 指向私有的主题正则表。资料规划使用 `python3 research_corpus.py --help`。使用独立数据目录，首次启动服务后运行下列命令生成雷达文件。
+
+Set STATE via the start instructions above. An empty seed uses a synthetic sample-size filter. To customize, replace it locally with a JSON object containing a `projects` array. Each project takes an id, title, scope, anchors and mechanisms. The last two are arrays of trusted regular expressions.
+
+```sh
+printf '{}\n' > "$RESEARCH_IDEAS_STATE/demo-seed.json"
+python3 research_radar.py --db "$RESEARCH_IDEAS_STATE/research.sqlite3" \
+  --seed "$RESEARCH_IDEAS_STATE/demo-seed.json" \
+  --output "$RESEARCH_IDEAS_STATE/research-radar.json"
+python3 -m unittest test_workbench
+```
+
+`bridge_delta.py` supplies the offline block transfer layer for a Dot adapter. See the synthetic round-trip test for baseline creation, incremental publication and reconstruction. Only pass dedicated, closed snapshot folders. Every file in the snapshot can be included. Keep both ends private and trusted. Blocks are compressed, unencrypted and may contain full records. No account, hosted transport or scheduled export is provisioned.

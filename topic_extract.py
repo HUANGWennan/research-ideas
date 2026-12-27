@@ -50,6 +50,43 @@ METADATA_ROLES = {
 }
 CONTEXT_ROLES = {"用户原话", "Zotero 评论", "文献作者"}
 
+# The primary sources/passages index is intentionally independent of this guard.
+# Restrict classification to explicit, auditable signals, not ordinary research terms.
+_CODE_KINDS = {"py", "r", "do", "m", "sh", "js", "ts", "swift", "css", "sty", "cls", "bib", "computerprogram"}
+_TEMPLATE = re.compile(r"(?:^|[\s_/-])(?:submission[ _-]+template|style[ _-]+template|latex[ _-]+template|presentation[ _-]+template|final[ _-]+acceptance[ _-]+template|journal[ _-]+template|manuscript[ _-]+template|report[ _-]+template)(?:[\s_.\-/]|$)|投稿模板|排版模板|演示文稿模板", re.I)
+_ADMIN = re.compile(r"(?:^|[ _\-])(?:migration[ _-]verification|run[ _-]log|sync[ _-]log|plugin[ _-]log|error[ _-]log|debug[ _-]log)(?:[ _.\-]|$)|^(?:同步日志|迁移日志|插件日志|运行日志|报销回执|阅读历史记录)\b", re.I)
+_LATEX_SCAFFOLD = re.compile(r"\\(?:lipsum|blindtext)(?:\b|\[)|\b(?:insert|enter|type)\s+(?:your|manuscript|article)\b|\b(?:author name goes here|insert title here|lorem ipsum dolor)\b|请(?:在此|此处)填写", re.I)
+
+def out_of_scope(title, feed, kind, raw_meta, sample=""):
+    """Return a reason when metadata/body positively identify non-research artifacts."""
+    kind = str(kind or "").casefold()
+    title = str(title or "").strip()
+    if feed in {"research", "course"} and kind in _CODE_KINDS:
+        return "code"
+    if feed == "zotero" and kind == "note" and title.casefold() in {"阅读历史记录", "chartero"}:
+        if sample.lstrip().startswith(("chartero#", '{"lib":')):
+            return "log"
+    if feed not in {"research", "course"}:
+        return None
+    try:
+        meta = json.loads(raw_meta or "{}") if isinstance(raw_meta, str) else raw_meta
+    except (TypeError, ValueError):
+        meta = {}
+    path = str((meta if isinstance(meta,dict) else {}).get("path", ""))
+    # The filename (not its ancestors) is also a useful explicit marker.
+    filename = path.replace("\\", "/").rsplit("/",1)[-1]
+    if kind in {"log", "aux", "toc", "out", "blg", "bbl", "fls", "fdb_latexmk"} or _ADMIN.search(title) or _ADMIN.search(filename):
+        return "log_or_admin"
+    if _TEMPLATE.search(title) or _TEMPLATE.search(filename):
+        return "template"
+    if kind == "tex" and "\\documentclass" in sample and _LATEX_SCAFFOLD.search(sample[:8000]):
+        return "latex_scaffold"
+    return None
+
+def catalog_only_topic(topic):
+    return str(topic).lstrip().startswith(("待归主题", "仅检索 · "))
+
+
 
 def initialize(db):
     db.execute("""
@@ -130,6 +167,9 @@ def _organize(title, feed, kind, raw_meta, passages):
         first = passages[0][2].lstrip() if passages else ""
         if first.startswith(("chartero#", '{"lib":')):
             return "metadata_only", ["Zotero 阅读记录"], []
+    scope_reason = out_of_scope(title, feed, kind, raw_meta, "\n".join(p[2][:1500] for p in passages[:4]))
+    if scope_reason:
+        return "search_only", ["仅检索 · 非研究材料"], []
     meta = json.loads(raw_meta or "{}")
     title, context = _context(title, meta)
     context_strength = {
@@ -167,7 +207,7 @@ def _organize(title, feed, kind, raw_meta, passages):
         topics = [fallback]
     evidence = [
         (topic, pid, excerpt, score)
-        for topic in topics
+        for topic in topics if not catalog_only_topic(topic)
         for score, _ordinal, pid, excerpt in _representatives(matches.get(topic, default))
     ]
     return "substantive", topics, evidence
@@ -222,4 +262,5 @@ def refresh(db):
         "substantive": counts.get("substantive", 0),
         "metadata_only": counts.get("metadata_only", 0),
         "empty": counts.get("empty", 0),
+        "search_only": counts.get("search_only", 0),
     }
